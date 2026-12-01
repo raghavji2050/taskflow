@@ -131,14 +131,16 @@ describe("help metadata", () => {
     const description =
       "Guides for getting started with TaskFlow: set up workspaces, invite your team, use list and board views, manage billing, and connect the API securely.";
     const metadata = createPageMetadata({
-      title: "Help center",
+      title: "Help Center: Setup, Team, Billing & API Guides",
       description,
       path: "/help",
     });
-    expect(metadata.title).toBe("Help center");
+    expect(metadata.title).toBe("Help Center: Setup, Team, Billing & API Guides");
+    expect(`${metadata.title} · TaskFlow`.length).toBeGreaterThanOrEqual(50);
+    expect(`${metadata.title} · TaskFlow`.length).toBeLessThanOrEqual(60);
     expect(metadata.description).toBe(description);
     expect(metadata.robots).toEqual({ index: true, follow: true });
-    expect(metadata.openGraph?.title).toBe("Help center · TaskFlow");
+    expect(metadata.openGraph?.title).toBe("Help Center: Setup, Team, Billing & API Guides · TaskFlow");
     expect(metadata.openGraph?.description).toBe(description);
     expect(metadata.alternates?.canonical).toBe("https://taskflow-vault.vercel.app/help");
     expect(metadata.openGraph?.url).toBe("https://taskflow-vault.vercel.app/help");
