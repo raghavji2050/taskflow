@@ -5,7 +5,7 @@ import { HELP_ARTICLES } from "@/lib/marketing";
 import { Card } from "@/components/ui/Card";
 
 export const metadata: Metadata = createPageMetadata({
-  title: "Help center",
+  title: "Help Center: Setup, Team, Billing & API Guides",
   description: "Guides for getting started with TaskFlow: set up workspaces, invite your team, use list and board views, manage billing, and connect the API securely.",
   path: "/help",
 });
