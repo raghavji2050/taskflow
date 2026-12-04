@@ -92,6 +92,8 @@ model User {
   telegramLinkToken     String?   @unique @db.VarChar(64)
   telegramLinkedAt      DateTime?
   telegramDigestEnabled Boolean   @default(true)
+  /// Voice/text -> task drafts on Telegram (confirm before create). Default on; needs the server flag too.
+  telegramVoiceTasksEnabled Boolean @default(true)
   onboardingDismissedAt DateTime?
   onboardingUseCase     String?   @db.VarChar(16)
   createdAt             DateTime  @default(now())
@@ -135,6 +137,7 @@ model User {
   apiTokens                      ApiToken[]
   oauthGrants                    OAuthGrant[]
   telegramDigestLogs             TelegramDigestLog[]
+  telegramTaskDrafts             TelegramTaskDraft[]
 }
 
 model Account {
@@ -1165,6 +1168,31 @@ model TelegramDigestLog {
   taskIdsJson       String   @db.Text
   createdAt         DateTime @default(now())
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([chatId, telegramMessageId])
+}
+
+/// A task parsed from a Telegram voice note / text, waiting for the user to tap Confirm. The task is only
+/// created on Confirm; drafts expire. status: PENDING | CONFIRMED | CANCELLED.
+model TelegramTaskDraft {
+  id                String    @id @default(cuid())
+  userId            String
+  chatId            String    @db.VarChar(64)
+  source            String    @db.VarChar(8)
+  rawText           String    @db.Text
+  title             String    @db.VarChar(500)
+  priority          String    @default("MEDIUM") @db.VarChar(8)
+  dueDate           DateTime?
+  assigneeId        String?   @db.VarChar(191)
+  workspaceId       String?   @db.VarChar(191)
+  projectId         String?   @db.VarChar(191)
+  status            String    @default("PENDING") @db.VarChar(12)
+  taskId            String?   @db.VarChar(191)
+  telegramMessageId String?   @db.VarChar(32)
+  expiresAt         DateTime
+  createdAt         DateTime  @default(now())
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([chatId, telegramMessageId])

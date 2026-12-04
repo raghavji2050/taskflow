@@ -15,6 +15,17 @@ import {
   type NudgeCommand,
 } from "@/lib/nudge-reply-parser";
 import {
+  VOICE_TASK_HELP,
+  createDraftAndPreview,
+  findEditableDraft,
+  handleCallbackQuery,
+  handleVoiceNote,
+  isVoiceTasksFlagOn,
+  type TelegramCallbackQuery,
+  type TelegramVoice,
+} from "@/lib/telegram-voice-tasks";
+import { extractNewTaskTrigger } from "@/lib/voice-task-parser";
+import {
   formatTelegramDailyDigest,
   isTelegramConfigured,
   sendTelegramMessage,
@@ -201,15 +212,19 @@ export type TelegramUpdate = {
   message?: {
     message_id: number;
     text?: string;
+    voice?: TelegramVoice;
+    audio?: TelegramVoice;
     chat: { id: number | string; type?: string };
     reply_to_message?: { message_id: number };
   };
+  callback_query?: TelegramCallbackQuery;
 };
 
 /** Handle one incoming update. Returns the reply text that was sent (for tests/logs), or null. */
 export async function handleTelegramUpdate(update: TelegramUpdate, now = new Date()): Promise<string | null> {
+  if (update.callback_query) return handleCallbackQuery(update.callback_query, now);
   const msg = update.message;
-  if (!msg?.text || !msg.chat) return null;
+  if (!msg || !msg.chat || (!msg.text && !msg.voice && !msg.audio)) return null;
   if (msg.chat.type && msg.chat.type !== "private") return null; // personal digests only
   const chatId = String(msg.chat.id);
   const reply = async (text: string) => {
@@ -217,7 +232,28 @@ export async function handleTelegramUpdate(update: TelegramUpdate, now = new Dat
     return text;
   };
 
-  const command = parseNudgeReply(msg.text);
+  const voiceFile = msg.voice ?? msg.audio;
+  if (voiceFile && !msg.text) {
+    const voiceUser = await prisma.user.findUnique({
+      where: { telegramChatId: chatId },
+      select: { id: true, telegramVoiceTasksEnabled: true },
+    });
+    if (!voiceUser) return reply("This chat isn't linked yet. Open TaskFlow → Settings → Telegram to connect.");
+    if (!isVoiceTasksFlagOn()) return reply("Voice tasks aren't enabled on this server yet. Reply to your digest with done / blocked / snooze, or send help.");
+    if (!voiceUser.telegramVoiceTasksEnabled) return reply("Voice tasks are turned off. Turn them on in TaskFlow → Settings → Telegram.");
+    return handleVoiceNote({
+      user: voiceUser,
+      chatId,
+      messageId: msg.message_id,
+      voice: voiceFile,
+      replyToMessageId: msg.reply_to_message?.message_id,
+      now,
+    });
+  }
+
+  const rawText = msg.text ?? "";
+  const trigger = extractNewTaskTrigger(rawText);
+  const command = trigger !== null ? ({ kind: "unknown" } as const) : parseNudgeReply(rawText);
 
   if (command.kind === "start") {
     if (!command.token) return reply("Open TaskFlow → Settings → Telegram and tap “Connect Telegram” to link this chat.");
@@ -239,7 +275,33 @@ export async function handleTelegramUpdate(update: TelegramUpdate, now = new Dat
   }
   if (!user) return reply("This chat isn't linked yet. Open TaskFlow → Settings → Telegram to connect.");
   if (command.kind === "help") return reply(NUDGE_REPLY_HELP);
-  if (command.kind === "unknown") return reply(`Sorry, I didn't get that.\n\n${NUDGE_REPLY_HELP}`);
+
+  // New-task text: an explicit trigger ("/task ...", "add task ...") or any free text the digest parser
+  // doesn't understand. Replies to a digest keep the old "didn't get that" answer, and a reply to a
+  // pending task preview is a correction of that draft.
+  if (command.kind === "unknown" || trigger !== null) {
+    const voiceUser = await prisma.user.findUnique({ where: { id: user.id }, select: { id: true, telegramVoiceTasksEnabled: true } });
+    const flagOn = isVoiceTasksFlagOn() && voiceUser?.telegramVoiceTasksEnabled !== false;
+    const editing = flagOn ? await findEditableDraft(user.id, chatId, msg.reply_to_message?.message_id, now) : null;
+    const isDigestReply = !!msg.reply_to_message && !editing && trigger === null;
+    if (flagOn && voiceUser && !isDigestReply) {
+      const body = (trigger ?? rawText).trim();
+      if (!body) return reply(VOICE_TASK_HELP);
+      // One stray word ("hi", "ok") is chatter, not a task. Use /task <text> for very short tasks.
+      if (trigger === null && !editing && body.split(/\s+/).length < 2) return reply(`Sorry, I didn't get that.\n\n${NUDGE_REPLY_HELP}\n\n${VOICE_TASK_HELP}`);
+      return createDraftAndPreview({
+        user: voiceUser,
+        chatId,
+        replyToMessageId: msg.message_id,
+        text: body,
+        source: "text",
+        now,
+        replacesDraftId: editing?.id,
+      });
+    }
+    if (trigger !== null && !flagOn) return reply("Creating tasks from Telegram isn't turned on yet.");
+    return reply(`Sorry, I didn't get that.\n\n${NUDGE_REPLY_HELP}`);
+  }
 
   const log = msg.reply_to_message
     ? await prisma.telegramDigestLog.findFirst({
@@ -301,7 +363,9 @@ export async function sendTelegramDigests(now = new Date()): Promise<number> {
 
 // ---- Settings ----
 
-export const telegramPrefsSchema = z.object({ telegramDigestEnabled: z.boolean() });
+export const telegramPrefsSchema = z
+  .object({ telegramDigestEnabled: z.boolean().optional(), telegramVoiceTasksEnabled: z.boolean().optional() })
+  .refine((v) => v.telegramDigestEnabled !== undefined || v.telegramVoiceTasksEnabled !== undefined, "Nothing to update");
 
 export type TelegramStatus = {
   configured: boolean;
@@ -309,12 +373,15 @@ export type TelegramStatus = {
   linked: boolean;
   linkedAt: string | null;
   telegramDigestEnabled: boolean;
+  /** Server flag TELEGRAM_VOICE_TASKS_ENABLED; the card hides the toggle when false. */
+  voiceTasksAvailable: boolean;
+  telegramVoiceTasksEnabled: boolean;
 };
 
 export async function getTelegramStatus(userId: string): Promise<TelegramStatus> {
   const user = await prisma.user.findUnique({
     where: { id: userId },
-    select: { telegramChatId: true, telegramLinkedAt: true, telegramDigestEnabled: true },
+    select: { telegramChatId: true, telegramLinkedAt: true, telegramDigestEnabled: true, telegramVoiceTasksEnabled: true },
   });
   return {
     configured: isTelegramConfigured() && !!telegramBotUsername(),
@@ -322,6 +389,8 @@ export async function getTelegramStatus(userId: string): Promise<TelegramStatus>
     linked: !!user?.telegramChatId,
     linkedAt: user?.telegramLinkedAt?.toISOString() ?? null,
     telegramDigestEnabled: user?.telegramDigestEnabled ?? true,
+    voiceTasksAvailable: isVoiceTasksFlagOn(),
+    telegramVoiceTasksEnabled: user?.telegramVoiceTasksEnabled ?? true,
   };
 }
 

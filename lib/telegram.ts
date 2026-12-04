@@ -30,12 +30,15 @@ export function verifyTelegramSecret(header: string | null | undefined, secret: 
   return timingSafeEqual(a, b);
 }
 
+export type TelegramInlineKeyboard = { inline_keyboard: Array<Array<{ text: string; callback_data: string }>> };
+
 export type TelegramSendResult = { ok: boolean; messageId: string | null };
 
 export async function sendTelegramMessage(
   chatId: string,
   text: string,
-  replyToMessageId?: string | number | null
+  replyToMessageId?: string | number | null,
+  options?: { replyMarkup?: TelegramInlineKeyboard }
 ): Promise<TelegramSendResult> {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) return { ok: false, messageId: null };
@@ -48,6 +51,7 @@ export async function sendTelegramMessage(
     if (replyToMessageId) {
       body.reply_parameters = { message_id: Number(replyToMessageId), allow_sending_without_reply: true };
     }
+    if (options?.replyMarkup) body.reply_markup = options.replyMarkup;
     const res = await fetch(`${API_BASE}/bot${token}/sendMessage`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -85,4 +89,57 @@ export function formatTelegramDailyDigest(userName: string, tasks: TelegramDiges
     `Reply to update without opening the app: ${example}`,
     "Send help for all commands.",
   ].join("\n");
+}
+
+async function telegramCall(method: string, body: Record<string, unknown>): Promise<boolean> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return false;
+  try {
+    const res = await fetch(`${API_BASE}/bot${token}/${method}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Stops the loading spinner on a tapped inline button (optionally with a small toast). */
+export function answerTelegramCallback(callbackQueryId: string, text?: string): Promise<boolean> {
+  return telegramCall("answerCallbackQuery", { callback_query_id: callbackQueryId, ...(text ? { text: text.slice(0, 190) } : {}) });
+}
+
+/** Removes the inline buttons from a message so a draft can't be tapped twice. */
+export function clearTelegramButtons(chatId: string, messageId: string | number): Promise<boolean> {
+  return telegramCall("editMessageReplyMarkup", { chat_id: chatId, message_id: Number(messageId), reply_markup: { inline_keyboard: [] } });
+}
+
+export const MAX_TELEGRAM_AUDIO_BYTES = 10 * 1024 * 1024;
+
+/** Download a file the user sent (getFile + file URL). Returns null on any failure or if too large. The bot token never leaves this function. */
+export async function downloadTelegramFile(fileId: string): Promise<Uint8Array | null> {
+  const token = process.env.TELEGRAM_BOT_TOKEN;
+  if (!token) return null;
+  try {
+    const meta = await fetch(`${API_BASE}/bot${token}/getFile`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ file_id: fileId }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    const info = (await meta.json().catch(() => null)) as { ok?: boolean; result?: { file_path?: string; file_size?: number } } | null;
+    const path = info?.result?.file_path;
+    if (!meta.ok || !info?.ok || !path) return null;
+    if ((info.result?.file_size ?? 0) > MAX_TELEGRAM_AUDIO_BYTES) return null;
+    const res = await fetch(`${API_BASE}/file/bot${token}/${path}`, { signal: AbortSignal.timeout(20_000) });
+    if (!res.ok) return null;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    return bytes.length > 0 && bytes.length <= MAX_TELEGRAM_AUDIO_BYTES ? bytes : null;
+  } catch {
+    console.warn("[telegram] file download failed");
+    return null;
+  }
 }
