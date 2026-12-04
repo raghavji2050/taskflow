@@ -11,6 +11,8 @@ type TelegramStatus = {
   linked: boolean;
   linkedAt: string | null;
   telegramDigestEnabled: boolean;
+  voiceTasksAvailable?: boolean;
+  telegramVoiceTasksEnabled?: boolean;
 };
 
 export function TelegramNudgesCard() {
@@ -89,6 +91,28 @@ export function TelegramNudgesCard() {
               />
               Send my daily digest on Telegram
             </label>
+            {status.voiceTasksAvailable && (
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  data-testid="telegram-voice-toggle"
+                  checked={status.telegramVoiceTasksEnabled ?? true}
+                  disabled={busy}
+                  onChange={async (e) => {
+                    const data = await call("PATCH", { telegramVoiceTasksEnabled: e.target.checked });
+                    if (data?.telegram) setStatus(data.telegram);
+                  }}
+                  className="mt-0.5 h-4 w-4 rounded accent-[var(--accent)]"
+                />
+                <span>
+                  Create tasks from Telegram voice notes &amp; messages
+                  <span className="block text-xs text-[var(--muted)]">
+                    Say &ldquo;Rahul ko kal tak login bug fix karna hai&rdquo;. You always get a preview and the task is
+                    only created after you tap Confirm.
+                  </span>
+                </span>
+              </label>
+            )}
             <Button
               variant="secondary"
               size="sm"
